@@ -1,0 +1,9 @@
+{
+  "required": true,
+  "package": "dev.toaster.crumbtrail.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": ["ChatComponentMixin"],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

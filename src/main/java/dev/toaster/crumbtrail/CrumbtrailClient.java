@@ -37,13 +37,19 @@ import static net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal;
  * Commands:
  *   /crumb                 list saved spots
  *   /crumb save <name>     save where you're standing
+ *   /crumb save <name> <x> <y> <z>   save coords, e.g. ones shared in chat
  *   /crumb go <name>       show the arrow
+ *   /crumb go <x> <y> <z>  show the arrow to coords without saving them
+ *   /crumb share           send your coords in chat
+ *   /crumb share <name>    send a saved spot in chat
  *   /crumb stop            hide the arrow
  *   /crumb delete <name>   remove a spot
  */
 public final class CrumbtrailClient implements ClientModInitializer {
 	public static final Logger LOGGER = LoggerFactory.getLogger("crumbtrail");
 	private static final CoordStore STORE = new CoordStore();
+	/** Longest chat message a server accepts. */
+	private static final int MAX_CHAT_LENGTH = 256;
 
 	/** Whether the player was dead on the previous tick, so each death is recorded once. */
 	private static boolean wasDead;
@@ -83,6 +89,10 @@ public final class CrumbtrailClient implements ClientModInitializer {
 				.then(literal("go")
 						.then(argument("name", StringArgumentType.greedyString()).suggests(names)
 								.executes(ctx -> go(ctx, StringArgumentType.getString(ctx, "name")))))
+				.then(literal("share")
+						.executes(CrumbtrailClient::shareHere)
+						.then(argument("name", StringArgumentType.greedyString()).suggests(names)
+								.executes(ctx -> shareSpot(ctx, StringArgumentType.getString(ctx, "name")))))
 				.then(literal("stop").executes(CrumbtrailClient::stop))
 				.then(literal("delete")
 						.then(argument("name", StringArgumentType.greedyString()).suggests(names)
@@ -126,15 +136,26 @@ public final class CrumbtrailClient implements ClientModInitializer {
 
 	private static int save(CommandContext<FabricClientCommandSource> ctx, String rawName) {
 		FabricClientCommandSource src = ctx.getSource();
-		String name = rawName.trim();
+		Coords.Named typed = Coords.parseNamed(rawName);
+		String name = typed != null ? typed.name() : rawName.trim();
+		if (name.isEmpty()) {
+			src.sendError(Component.literal("Add a name: /crumb save <name> " + typed.coords()));
+			return 0;
+		}
+		if (typed != null && !typed.coords().inWorld()) {
+			src.sendError(Component.literal(typed.coords() + " is outside the world."));
+			return 0;
+		}
 		if (name.toLowerCase(Locale.ROOT).matches("death(-.*)?|\\d+")) {
 			src.sendError(Component.literal("\"" + name + "\" is reserved. Pick another name."));
 			return 0;
 		}
 		LocalPlayer player = src.getPlayer();
-		BlockPos pos = player.blockPosition();
+		BlockPos here = player.blockPosition();
+		Coords pos = typed != null ? typed.coords() : new Coords(here.getX(), here.getY(), here.getZ());
+		// Typed coords are taken to be in the dimension you're in now.
 		String dim = player.level().dimension().identifier().toString();
-		CoordStore.Entry entry = new CoordStore.Entry(name, pos.getX(), pos.getY(), pos.getZ(), dim,
+		CoordStore.Entry entry = new CoordStore.Entry(name, pos.x(), pos.y(), pos.z(), dim,
 				System.currentTimeMillis(), false);
 		boolean replaced;
 		try {
@@ -188,6 +209,10 @@ public final class CrumbtrailClient implements ClientModInitializer {
 	private static int go(CommandContext<FabricClientCommandSource> ctx, String query) {
 		FabricClientCommandSource src = ctx.getSource();
 		String key = worldKey();
+		Coords coords = Coords.parse(query);
+		if (coords != null && STORE.get(key).stream().noneMatch(e -> e.label().equalsIgnoreCase(query.trim()))) {
+			return goToCoords(src, coords);
+		}
 		CoordStore.Match m = STORE.find(key, query);
 		if (m.entry() == null) {
 			src.sendError(Component.literal(m.error()));
@@ -197,6 +222,50 @@ public final class CrumbtrailClient implements ClientModInitializer {
 		src.sendFeedback(Component.literal("Showing the way to ").withStyle(ChatFormatting.GREEN)
 				.append(Component.literal(m.entry().label()).withStyle(ChatFormatting.WHITE))
 				.append(Component.literal(". /crumb stop to hide.").withStyle(ChatFormatting.GRAY)));
+		return 1;
+	}
+
+	/** Follows coords (e.g. clicked in chat) without saving them. */
+	private static int goToCoords(FabricClientCommandSource src, Coords c) {
+		if (!c.inWorld()) {
+			src.sendError(Component.literal(c + " is outside the world."));
+			return 0;
+		}
+		String dim = src.getPlayer().level().dimension().identifier().toString();
+		Navigator.start(new CoordStore.Entry(c.toString(), c.x(), c.y(), c.z(), dim, System.currentTimeMillis(), false));
+		src.sendFeedback(Component.literal("Showing the way to ").withStyle(ChatFormatting.GREEN)
+				.append(Component.literal(c.toString()).withStyle(ChatFormatting.WHITE))
+				.append(Component.literal(". /crumb stop to hide.").withStyle(ChatFormatting.GRAY))
+				.append(Component.literal(" "))
+				.append(ChatCoords.save("[save]", c)));
+		return 1;
+	}
+
+	private static int shareHere(CommandContext<FabricClientCommandSource> ctx) {
+		LocalPlayer player = ctx.getSource().getPlayer();
+		BlockPos pos = player.blockPosition();
+		return share(ctx.getSource(), "My coords", new Coords(pos.getX(), pos.getY(), pos.getZ()),
+				player.level().dimension().identifier().toString());
+	}
+
+	private static int shareSpot(CommandContext<FabricClientCommandSource> ctx, String query) {
+		CoordStore.Match m = STORE.find(worldKey(), query);
+		if (m.entry() == null) {
+			ctx.getSource().sendError(Component.literal(m.error()));
+			return 0;
+		}
+		CoordStore.Entry e = m.entry();
+		return share(ctx.getSource(), e.label(), new Coords(e.x(), e.y(), e.z()), e.dimension());
+	}
+
+	/** Sends e.g. "cows: 100 64 -200 (Overworld)" as a normal chat message, visible to everyone. */
+	private static int share(FabricClientCommandSource src, String label, Coords coords, String dimension) {
+		String message = label + ": " + coords + " (" + dimName(dimension) + ")";
+		if (message.length() > MAX_CHAT_LENGTH) {
+			src.sendError(Component.literal("That name is too long to share in chat."));
+			return 0;
+		}
+		src.getPlayer().connection.sendChat(message);
 		return 1;
 	}
 

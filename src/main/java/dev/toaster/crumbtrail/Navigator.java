@@ -11,7 +11,7 @@ import net.minecraft.util.Mth;
 /** Holds the coords you're heading to and draws an arrow + distance at the top of the screen. */
 public final class Navigator {
 	private static final String[] ARROWS = {"↑", "↗", "→", "↘", "↓", "↙", "←", "↖"};
-	/** Horizontal distance (blocks) that counts as "arrived". */
+	/** You've arrived when you're within this many blocks both horizontally and vertically. */
 	private static final double ARRIVE_DISTANCE = 4;
 
 	private static CoordStore.Entry target;
@@ -33,7 +33,8 @@ public final class Navigator {
 		LocalPlayer player = mc.player;
 		if (target == null || player == null || player.isDeadOrDying()) return;
 		if (!sameDimension(player)) return;
-		if (horizontalDistance(player) <= ARRIVE_DISTANCE) {
+		if (horizontalDistance(player) <= ARRIVE_DISTANCE
+				&& Math.abs(target.y() - player.getY()) <= ARRIVE_DISTANCE) {
 			player.sendSystemMessage(Component.literal("You've arrived at ").withStyle(ChatFormatting.GREEN)
 					.append(Component.literal(target.label()).withStyle(ChatFormatting.WHITE)));
 			target = null;
@@ -57,13 +58,15 @@ public final class Navigator {
 			// Minecraft yaw: 0 = south (+Z), 90 = west (-X), increasing clockwise when seen from above.
 			double targetYaw = Math.toDegrees(Math.atan2(-dx, dz));
 			double relative = Mth.wrapDegrees(targetYaw - player.getYRot());
+			int dy = target.y() - Mth.floor(player.getY());
 			String arrow = ARROWS[Math.floorMod((int) Math.round(relative / 45.0), 8)];
+			// Directly above or below the spot: the compass arrow would just spin, so point up or down.
+			if (horizontalDistance(player) <= ARRIVE_DISTANCE) arrow = dy > 0 ? "▲" : "▼";
 
 			var built = Component.literal(arrow + " ").withStyle(ChatFormatting.YELLOW)
 					.append(Component.literal(target.label()).withStyle(ChatFormatting.WHITE))
 					.append(Component.literal(" · " + Math.round(Math.sqrt(dx * dx + dz * dz)) + " blocks")
 							.withStyle(ChatFormatting.AQUA));
-			int dy = target.y() - Mth.floor(player.getY());
 			if (Math.abs(dy) > 3) {
 				built.append(Component.literal(" " + (dy > 0 ? "▲" : "▼") + Math.abs(dy)).withStyle(ChatFormatting.GRAY));
 			}
